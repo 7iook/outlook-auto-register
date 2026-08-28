@@ -255,7 +255,9 @@ def proxy_for_captcha_run(
         payload.update({
             "login": cfg.username or "",
             "password": cfg.password or "",
-            "port": cfg.port,
+            "port": str(cfg.port),
             "host": cfg.host,
         })
+    else:
+        payload.update({"login": "", "password": "", "port": "", "host": ""})
     return payload

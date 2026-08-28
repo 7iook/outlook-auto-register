@@ -139,13 +139,14 @@ def build_captcha_run_payload_legacy(ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_captcha_run_payload_official(ctx: dict[str, Any]) -> dict[str, Any]:
-    """PxCaptcha2 官方文档 POST /v2/tasks/ 请求体（Confluence PxCaptcha2）。"""
+    """PxCaptcha2 官方文档 POST /v2/tasks/ 请求体（Confluence PxCaptcha2）。
+
+    captcha.run 校验器要求 host/port/login/password **必须存在且为字符串**。
+    缺字段 → 400 ``must be a string``；``port`` 传 int 同样 400。
+    直连测试：四个字段发空字符串即可建 task（201，已对照探测）。
+    有代理时 ``port`` 必须 ``str(port)``。
+    """
     cfg = parse_proxy(ctx.get("proxy"))
-    allow_no_proxy = _env("CAPTCHA_RUN_PROXY_MODE", "").strip().lower() in (
-        "never", "0", "off", "false", "noproxy",
-    )
-    if not cfg and not allow_no_proxy:
-        raise RuntimeError("captcha.run 官方文档：host/port/login/password 代理必填")
     country = (ctx.get("country") or "US").strip().upper()
     ua = (_env("CAPTCHA_RUN_USER_AGENT") or ctx.get("user_agent") or "Win").strip()
     payload: dict[str, Any] = {
@@ -156,14 +157,11 @@ def build_captcha_run_payload_official(ctx: dict[str, Any]) -> dict[str, Any]:
         "userAgent": ua,
         "country": country,
         "timezone": ctx.get("timezone") or timezone_for_country(country),
+        "host": cfg.host if cfg else "",
+        "port": str(cfg.port) if cfg else "",
+        "login": (cfg.username or "") if cfg else "",
+        "password": (cfg.password or "") if cfg else "",
     }
-    if cfg:
-        payload.update({
-            "host": cfg.host,
-            "port": cfg.port,
-            "login": cfg.username or "",
-            "password": cfg.password or "",
-        })
     dev = _env("CAPTCHA_RUN_DEVELOPER_ID") or CAPTCHA_RUN_DEVELOPER_ID
     if dev and _env_bool("CAPTCHA_RUN_INCLUDE_DEVELOPER", True):
         payload["developer"] = dev
