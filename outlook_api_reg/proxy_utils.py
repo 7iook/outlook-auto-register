@@ -55,35 +55,74 @@ def proxy_for_requests(proxy: Optional[str]) -> Optional[dict[str, str]]:
     return {"http": cfg.url, "https": cfg.url}
 
 
+# Google / myip.com 不能当第一探针：Bright 机房区把 Google 标成 SERP（CONNECT 403
+# "serp domain"），api.myip.com 常 522。验活探针用 ipify / brdtest。
+_PREFLIGHT_ALIVE_URLS = (
+    "https://api.ipify.org?format=json",
+    "http://brdtest.com/myip.json",
+)
+_PREFLIGHT_SINK_URL = "https://login.live.com/"
+
+
+def _exit_ip_from_response(url: str, response: Any) -> str:
+    if "ipify" not in url and "brdtest" not in url and "myip" not in url:
+        return ""
+    try:
+        data = response.json()
+    except Exception:  # noqa: BLE001
+        return (response.text or "").strip()[:40]
+    if isinstance(data, dict):
+        return str(data.get("ip") or data.get("query") or "")
+    return ""
+
+
 def preflight_proxy(proxy: Optional[str], *, timeout: int = 15) -> tuple[bool, str]:
-    """快速验活：代理能否 HTTPS CONNECT 出网。
+    """快速验活：代理能否出网，以及能否 CONNECT 微软登录域。
 
     返回 (ok, 说明)。ok=False 时说明含失败原因（如 403 auth fail），
     便于在注册/打码前直接判定代理是否可用，而非绕一圈报 captcha 失败。
     captcha.run PxCaptcha2 强制要求可用代理，代理不通则 silent/press 必然 Fail。
     """
     import requests
+    from requests.exceptions import ProxyError
 
     cfg = parse_proxy(proxy)
     if not cfg:
         return True, "(直连，无代理)"
     proxies = {"http": cfg.url, "https": cfg.url}
     last = ""
-    for url in ("https://www.google.com/generate_204", "https://api.myip.com/"):
+    exit_ip = ""
+    alive = False
+    for url in _PREFLIGHT_ALIVE_URLS:
         try:
             r = requests.get(url, proxies=proxies, timeout=timeout)
             if r.status_code < 400:
-                ip = ""
-                if "myip" in url:
-                    try:
-                        ip = r.json().get("ip", "")
-                    except Exception:
-                        ip = ""
-                return True, f"出口={ip or 'ok'} via {cfg.host}:{cfg.port}"
+                alive = True
+                exit_ip = _exit_ip_from_response(url, r)
+                break
             last = f"HTTP {r.status_code}: {r.text[:80]}"
         except Exception as exc:  # noqa: BLE001
-            last = repr(exc)[:160]
-    return False, f"代理不可用 {cfg.host}:{cfg.port} user={cfg.username} → {last}"
+            last = type(exc).__name__
+    if not alive:
+        return False, f"代理不可用 {cfg.host}:{cfg.port} → {last}"
+    try:
+        sink = requests.get(
+            _PREFLIGHT_SINK_URL,
+            proxies=proxies,
+            timeout=timeout,
+            allow_redirects=True,
+        )
+        return True, f"出口={exit_ip or 'ok'} via {cfg.host}:{cfg.port}（login.live.com HTTP {sink.status_code}）"
+    except ProxyError as exc:
+        cause = repr(exc)
+        if "403" in cause or "Forbidden" in cause:
+            return False, (
+                f"代理能出网（出口={exit_ip or 'ok'}）但网关禁止 CONNECT login.live.com（403）。"
+                "Bright 机房区常见，需住宅区或控制台放行微软域名。"
+            )
+        return False, f"代理出网成功但 login.live.com 隧道失败 via {cfg.host}:{cfg.port}"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"代理出网成功但 login.live.com 失败 via {cfg.host}:{cfg.port} → {type(exc).__name__}"
 
 
 def proxy_for_capsolver(proxy: Optional[str]) -> Optional[dict[str, Any]]:
