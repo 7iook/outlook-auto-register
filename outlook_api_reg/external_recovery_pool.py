@@ -89,20 +89,15 @@ def iter_accounts(limit: int = 8) -> Iterator[ExternalRecovery]:
 
 
 def recovery_backend() -> str:
-    """proofs 恢复邮箱收码后端：``imap``（默认）或 ``cf_domain``。"""
-    from . import cf_domain_mail
-    return cf_domain_mail.recovery_backend()
+    """proofs 恢复邮箱收码后端选择器（委托统一 SSOT）。"""
+    from .recovery_backend import recovery_backend as _ssot
+    return _ssot()
 
 
 def external_pool_enabled() -> bool:
     """proofs 恢复邮箱功能是否可用（供 webapp / ss_post 判定是否能绑定恢复邮箱）。
 
-    - imap 后端：需 OUTLOOK_EXTERNAL_RECOVERY_POOL_FILE + OUTLOOK_RECOVERY_IMAP_HOST。
-    - cf_domain 后端：需 CF Worker API/域名/管理员密码齐全（见 cf_domain_mail.cf_configured）。
+    委托统一工厂：当前选定后端配置齐全即可用（含全局 kill switch）。
     """
-    if os.environ.get("OUTLOOK_EXTERNAL_RECOVERY", "1") == "0":
-        return False
-    if recovery_backend() == "cf_domain":
-        from . import cf_domain_mail
-        return cf_domain_mail.cf_configured()
-    return bool(pool_path() and imap_host())
+    from .recovery_backend import backend_configured
+    return backend_configured()

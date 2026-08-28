@@ -30,14 +30,24 @@ _RESCUE_KEYS = (
 )
 
 
+def _placeholder_for_method(method: str) -> str:
+    """域名邮箱后端（cf_domain / skymail / …）无账密时的六段占位。
+
+    proofs_method 形如 ``cf_domain_recovery`` / ``skymail_recovery``——去掉 ``_recovery``
+    即后端占位名。``external_recovery``(IMAP) 有真实账密，不在此回填。
+    """
+    m = (method or "").strip()
+    if m and m != "external_recovery" and m.endswith("_recovery"):
+        return m[: -len("_recovery")]
+    return ""
+
+
 def recovery_from_mapping(data: dict[str, Any]) -> tuple[str, str]:
     """从 post_login / proof_meta 等 dict 提取恢复邮箱字段。"""
     rec_e = str(data.get("recovery_email") or "").strip()
     rec_p = str(data.get("recovery_password") or "").strip()
     if rec_e and not rec_p:
-        method = str(data.get("proofs_method") or "")
-        if method == "cf_domain_recovery":
-            rec_p = "cf_domain"
+        rec_p = _placeholder_for_method(str(data.get("proofs_method") or ""))
     return rec_e, rec_p
 
 
@@ -62,9 +72,9 @@ def enrich_register_result(result: RegisterResult) -> RegisterResult:
                 result.recovery_password = rec_p
 
     if result.recovery_email and not result.recovery_password:
-        method = str((result.extra or {}).get("proofs_method") or "")
-        if method == "cf_domain_recovery":
-            result.recovery_password = "cf_domain"
+        placeholder = _placeholder_for_method(str((result.extra or {}).get("proofs_method") or ""))
+        if placeholder:
+            result.recovery_password = placeholder
     return result
 
 

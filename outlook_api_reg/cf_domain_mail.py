@@ -76,15 +76,17 @@ _MS_KEYWORDS = (
 # ---------------------------------------------------------------------------
 
 def recovery_backend() -> str:
-    """proofs 恢复邮箱收码后端：``imap``（默认）或 ``cf_domain``。"""
-    raw = os.environ.get("OUTLOOK_RECOVERY_BACKEND", "imap").strip().lower()
-    if raw in ("cf", "cfdomain", "cf_domain", "cfworker", "catchall", "catch_all"):
-        return "cf_domain"
-    return "imap"
+    """proofs 恢复邮箱收码后端选择器（SSOT 已迁到 recovery_backend.py）。
+
+    保留此薄 re-export，旧 import ``cf_domain_mail.recovery_backend`` 仍可用。
+    """
+    from .recovery_backend import recovery_backend as _ssot
+    return _ssot()
 
 
 def cf_domain_backend_active() -> bool:
-    return recovery_backend() == "cf_domain"
+    from .recovery_backend import backend_configured, get_recovery_backend
+    return backend_configured() and get_recovery_backend().web_flag() == "cf_domain_configured"
 
 
 @dataclass
@@ -173,7 +175,7 @@ def _header_value(raw: str, name: str) -> str:
 
 
 def _mail_id(mail: dict) -> str:
-    for key in ("id", "_id", "message_id", "mail_id"):
+    for key in ("id", "_id", "message_id", "mail_id", "emailId"):
         v = mail.get(key)
         if v not in (None, ""):
             return str(v)
@@ -198,7 +200,7 @@ def _mail_subject(mail: dict) -> str:
 
 def _mail_from(mail: dict) -> str:
     # CF Worker 列表项用 source 存发件人（account-security-noreply@...）
-    for key in ("source", "from", "sender", "from_address", "fromEmail", "mail_from", "mailFrom"):
+    for key in ("source", "from", "sender", "from_address", "fromEmail", "mail_from", "mailFrom", "sendEmail"):
         v = mail.get(key)
         if isinstance(v, dict):
             v = v.get("address") or v.get("email") or v.get("value") or ""
@@ -303,7 +305,7 @@ def _parse_cf_timestamp(value: Any) -> float:
 
 
 def _mail_received_ts(mail: dict) -> float:
-    for key in ("created_at", "createdAt", "received_at", "receivedDateTime", "date", "timestamp"):
+    for key in ("created_at", "createdAt", "received_at", "receivedDateTime", "date", "timestamp", "createTime"):
         v = mail.get(key)
         if v in (None, ""):
             continue
@@ -324,7 +326,7 @@ def _mail_recipient_blob(mail: dict) -> str:
     parts: list[str] = []
     for key in (
         "original_recipient", "originalRecipient", "envelope_to", "envelopeTo",
-        "to", "to_address", "toAddress", "mail_to", "mailTo", "recipient",
+        "to", "to_address", "toAddress", "toEmail", "mail_to", "mailTo", "recipient",
         "receiver", "receivers", "address",
     ):
         v = mail.get(key)
