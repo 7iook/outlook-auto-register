@@ -51,63 +51,37 @@ def classify_proofs_view(
 
 
 def plan_recovery() -> Optional[dict]:
-    """分配恢复邮箱（CF 默认不打网络；IMAP 只读池文件）。"""
-    from outlook_api_reg import external_recovery_pool as ext_pool
+    """分配恢复邮箱（面向统一后端工厂；cf/cloud 本地随机不打网络；IMAP 只读池文件）。"""
+    from outlook_api_reg.recovery_backend import backend_configured, get_recovery_backend
 
-    if not ext_pool.external_pool_enabled():
+    if not backend_configured():
         return None
-    if ext_pool.recovery_backend() == "cf_domain":
-        from outlook_api_reg import cf_domain_mail
-
-        client = cf_domain_mail.CFDomainMailClient()
-        address = cf_domain_mail.allocate_address(client)
-        return {
-            "email": address,
-            "password": cf_domain_mail.recovery_placeholder(),
-            "method": "browser_proofs",
-            "backend": "cf_domain",
-            "client": client,
-        }
-    acct = next(iter(ext_pool.iter_accounts(limit=1)), None)
-    if not acct:
+    backend = get_recovery_backend()
+    mailbox = backend.allocate_mailbox()
+    if mailbox is None:
         return None
     return {
-        "email": acct.email,
-        "password": acct.password,
+        "email": mailbox.email,
+        "password": mailbox.password,
         "method": "browser_proofs",
-        "backend": "imap",
-        "client": None,
+        "backend": backend.name(),
+        "client": mailbox.client,
+        "_backend": backend,
+        "_mailbox": mailbox,
     }
 
 
 def _make_read_code(rec: dict, *, before_ids: Optional[set] = None, since_ts: float = 0.0) -> Callable[[], str]:
-    if rec.get("backend") == "cf_domain" and rec.get("client") is not None:
-        client = rec["client"]
-        addr = rec["email"]
-        bids = set(before_ids or [])
+    backend = rec.get("_backend")
+    mailbox = rec.get("_mailbox")
+    bids = set(before_ids or [])
 
-        def _read_cf() -> str:
-            return client.read_security_code(
-                addr, since_ts=time.time() - 30, before_ids=bids, timeout=150,
-            )
-
-        return _read_cf
-
-    from outlook_api_reg import external_recovery_pool as ext_pool
-    from outlook_api_reg.mail_reader import read_security_code_imap_password
-
-    host = ext_pool.imap_host()
-    port = ext_pool.imap_port()
-    st = since_ts or (time.time() - 60)
-    addr = rec["email"]
-    pwd = rec["password"]
-
-    def _read_imap() -> str:
-        return read_security_code_imap_password(
-            addr, pwd, imap_host=host, imap_port=port, since_ts=st, timeout=150,
+    def _read() -> str:
+        return backend.read_security_code(
+            mailbox, since_ts=since_ts, before_ids=bids, timeout=150,
         )
 
-    return _read_imap
+    return _read
 
 
 def _page_view(page) -> str:
@@ -179,11 +153,13 @@ def bind_recovery_in_browser(page, log: Callable[..., None]) -> dict:
     log("  浏览器填恢复邮箱 %s", rec["email"])
 
     before_ids: set = set()
-    if rec.get("client") is not None:
+    backend = rec.get("_backend")
+    mailbox = rec.get("_mailbox")
+    if backend is not None and mailbox is not None:
         try:
-            before_ids = rec["client"].snapshot_ids(rec["email"]) or set()
+            before_ids = backend.snapshot_ids(mailbox) or set()
         except Exception as exc:  # noqa: BLE001
-            log("  CF 收件快照失败（继续）: %s", exc)
+            log("  恢复邮箱收件快照失败（继续）: %s", exc)
 
     view = _wait_view(page, ("add",), 20)
     if view != "add":

@@ -454,138 +454,75 @@ def satisfy_proofs_with_external(
     max_accounts: int = 6,
     country: str = "US",
 ) -> Optional[tuple[requests.Response, dict[str, str]]]:
-    """撞到 proofs/Add 时用**外部恢复邮箱**满足 proofs（AddProof + Verify）。
+    """撞到 proofs/Add 时用**恢复邮箱后端**满足 proofs（AddProof + Verify）。
 
-    收码后端由 OUTLOOK_RECOVERY_BACKEND 切换：
-      imap（默认） — login.exe 同款第三方 IMAP 恢复邮箱池（your-recovery-host.com 等）。
-      cf_domain    — Cloudflare 域名 catch-all 邮箱：按需生成 xxxx@域名，经 CF Worker API 收码。
+    后端由统一工厂 :func:`recovery_backend.get_recovery_backend` 选出（imap / cf_domain /
+    skymail），本函数只面向接口循环分配 + 读码，不再散落字符串分支：
+      imap      — 每次 allocate 取池中下一号，密码为真实账密。
+      cf_domain — 每次 allocate 建（默认随机 catch-all）地址，client 读码。
+      skymail— 无人收件模式随机 xxxx@域名，client 读码。
     """
-    from . import external_recovery_pool as ext_pool
+    from .recovery_backend import backend_configured, get_recovery_backend
 
-    if not ext_pool.external_pool_enabled():
+    if not backend_configured():
         return None
 
     body = resp.text or ""
     add_form = _parse_form_by_id(body, "frmAddProof")
     if not add_form:
-        logger.warning("proofs 页未解析到 frmAddProof，无法用外部恢复邮箱")
+        logger.warning("proofs 页未解析到 frmAddProof，无法用恢复邮箱后端")
         return None
     add_action = urllib.parse.urljoin(resp.url or "", add_form["action"])
     add_canary = add_form["fields"].get("canary", "")
     referer = resp.url or add_action
 
-    if ext_pool.recovery_backend() == "cf_domain":
-        return _satisfy_proofs_cf_domain(
-            http, add_action=add_action, add_canary=add_canary, referer=referer,
-            max_accounts=max_accounts, country=country,
-        )
-    return _satisfy_proofs_imap(
-        http, add_action=add_action, add_canary=add_canary, referer=referer,
-        max_accounts=max_accounts, country=country,
-    )
-
-
-def _satisfy_proofs_imap(
-    http: OutlookHttpSession,
-    *,
-    add_action: str,
-    add_canary: str,
-    referer: str,
-    max_accounts: int,
-    country: str,
-) -> Optional[tuple[requests.Response, dict[str, str]]]:
-    """IMAP 恢复邮箱池后端（原有路径，行为不变）。"""
-    from . import external_recovery_pool as ext_pool
-    from .mail_reader import read_security_code_imap_password
-
-    host = ext_pool.imap_host()
-    port = ext_pool.imap_port()
-    since_ts = time.time() - 60
-
-    for acct in ext_pool.iter_accounts(limit=max_accounts):
-        logger.info("proofs 外部恢复邮箱(IMAP)：选用 %s", acct.masked())
-
-        def _read(a=acct):
-            return read_security_code_imap_password(
-                a.email, a.password,
-                imap_host=host, imap_port=port, since_ts=since_ts, timeout=150,
-            )
-
-        r_next = _do_proof_round(
-            http, add_action=add_action, add_canary=add_canary, referer=referer,
-            recovery_email=acct.email, country=country, read_code=_read,
-            log_label=acct.masked(), tag="afterproof_ext",
-        )
-        if r_next is not None:
-            meta = {
-                "proofs_method": "external_recovery",
-                "recovery_email": acct.email,
-                "recovery_password": acct.password,
-                "proofs_satisfied": "true",
-            }
-            logger.info("proofs 外部恢复邮箱(IMAP)绑定成功 → %s", acct.masked())
-            return r_next, meta
-    logger.error("外部恢复邮箱池(IMAP)均未能满足 proofs")
-    return None
-
-
-def _satisfy_proofs_cf_domain(
-    http: OutlookHttpSession,
-    *,
-    add_action: str,
-    add_canary: str,
-    referer: str,
-    max_accounts: int,
-    country: str,
-) -> Optional[tuple[requests.Response, dict[str, str]]]:
-    """Cloudflare 域名 catch-all 邮箱后端：按需生成地址 + CF Worker API 收码。"""
-    from . import cf_domain_mail
-
     try:
-        client = cf_domain_mail.CFDomainMailClient()
+        backend = get_recovery_backend()
     except Exception as exc:  # noqa: BLE001
-        logger.error("CF 域名邮箱后端初始化失败：%s", exc)
+        logger.error("恢复邮箱后端初始化失败：%s", exc)
         return None
 
-    placeholder = cf_domain_mail.recovery_placeholder()
+    name = backend.name()
+    proofs_method = "external_recovery" if name == "imap" else f"{name}_recovery"
     try:
         max_try = int(os.environ.get("OUTLOOK_CF_PROOF_MAX_ACCOUNTS", str(max_accounts)))
     except ValueError:
         max_try = max_accounts
+
     for _i in range(max(1, max_try)):
         try:
-            address = cf_domain_mail.allocate_address(client)
+            mailbox = backend.allocate_mailbox()
         except Exception as exc:  # noqa: BLE001
-            logger.error("CF 域名邮箱分配地址失败：%s", exc)
+            logger.error("恢复邮箱后端(%s)分配地址失败：%s", name, exc)
             return None
-        logger.info("proofs 外部恢复邮箱(CF域名)：分配 %s", address)
+        if mailbox is None:
+            break
+        logger.info("proofs 恢复邮箱后端(%s)：选用 %s", name, mailbox.email)
 
         try:
-            before_ids = client.snapshot_ids(address)
+            before_ids = backend.snapshot_ids(mailbox)
         except Exception:  # noqa: BLE001
             before_ids = set()
 
-        def _read(addr=address, bids=before_ids):
-            # AddProof 已成功、微软已发码后再计时
-            return client.read_security_code(
-                addr, since_ts=time.time() - 30, before_ids=bids, timeout=150,
-            )
+        def _read(mb=mailbox, bids=before_ids):
+            # AddProof 已成功、微软已发码后再计时（since_ts 由后端按自身语义取默认窗口）
+            return backend.read_security_code(mb, before_ids=bids, timeout=150)
 
         r_next = _do_proof_round(
             http, add_action=add_action, add_canary=add_canary, referer=referer,
-            recovery_email=address, country=country, read_code=_read,
-            log_label=address, tag="afterproof_cf",
+            recovery_email=mailbox.email, country=country, read_code=_read,
+            log_label=mailbox.email, tag="afterproof_ext",
         )
         if r_next is not None:
             meta = {
-                "proofs_method": "cf_domain_recovery",
-                "recovery_email": address,
-                "recovery_password": placeholder,
+                "proofs_method": proofs_method,
+                "recovery_email": mailbox.email,
+                "recovery_password": mailbox.password,
                 "proofs_satisfied": "true",
             }
-            logger.info("proofs 外部恢复邮箱(CF域名)绑定成功 → %s", address)
+            logger.info("proofs 恢复邮箱后端(%s)绑定成功 → %s", name, mailbox.email)
             return r_next, meta
-    logger.error("CF 域名恢复邮箱均未能满足 proofs（%d 次尝试）", max_accounts)
+    logger.error("恢复邮箱后端(%s)均未能满足 proofs", name)
     return None
 
 

@@ -182,7 +182,6 @@ def finish_after_proofs(
     }
 
     try:
-        from outlook_api_reg import external_recovery_pool as ext_pool
         from outlook_api_reg.constants import MAIL_CLIENT_ID
         from outlook_api_reg.http_session import OutlookHttpSession
         from outlook_api_reg.post_register import (
@@ -197,20 +196,14 @@ def finish_after_proofs(
         log("续跑 proofs+OAuth：token_mode=%s client_id=%s country=%s proofs_done=%s",
             mode, MAIL_CLIENT_ID, country, proofs_done)
 
-        if not proofs_done and not ext_pool.external_pool_enabled():
-            backend = ext_pool.recovery_backend()
+        from outlook_api_reg.recovery_backend import (
+            backend_configured,
+            missing_config_note,
+        )
+
+        if not proofs_done and not backend_configured():
             info["status"] = "proofs_failed"
-            if backend == "cf_domain":
-                info["note"] = (
-                    "CF 域名恢复邮箱后端未配置：需 OUTLOOK_CF_WORKER_API_URL + "
-                    "OUTLOOK_CF_WORKER_ADMIN_TOKEN + OUTLOOK_CF_DOMAIN。proofs 无法绑定恢复邮箱。"
-                )
-            else:
-                info["note"] = (
-                    "外部恢复邮箱池未配置：需 OUTLOOK_EXTERNAL_RECOVERY_POOL_FILE(每行 email----password) "
-                    "+ OUTLOOK_RECOVERY_IMAP_HOST。proofs 无法绑定恢复邮箱。"
-                    "（或设 OUTLOOK_RECOVERY_BACKEND=cf_domain 走 CF 域名邮箱）"
-                )
+            info["note"] = missing_config_note()
             log("⚠️ %s", info["note"])
             return info
 

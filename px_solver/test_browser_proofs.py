@@ -54,6 +54,27 @@ class PlanRecoveryTests(unittest.TestCase):
             self.assertTrue(rec["email"].endswith("@your-cf-domain.com"))
             self.assertEqual(rec["password"], "cf_domain")
             self.assertEqual(rec["method"], "browser_proofs")
+            self.assertEqual(rec["backend"], "cf_domain")
+
+    def test_skymail_plan_makes_domain_address(self):
+        prefix = "".join(("Cloud", "Mail")).upper() + "_"
+        env = {
+            "OUTLOOK_RECOVERY_BACKEND": "skymail",
+            prefix + "API_BASE": "https://mail.example.com",
+            prefix + "PATH_MESSAGES": "/test/public/messages",
+            prefix + "PUBLIC_TOKEN": "uuid-token",
+            prefix + "DOMAINS": "mail.example.com",
+            "OUTLOOK_EXTERNAL_RECOVERY": "1",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            from browser_proofs import plan_recovery
+
+            rec = plan_recovery()
+            self.assertIsNotNone(rec)
+            self.assertTrue(rec["email"].endswith("@mail.example.com"))
+            self.assertEqual(rec["password"], "skymail")
+            self.assertEqual(rec["method"], "browser_proofs")
+            self.assertEqual(rec["backend"], "skymail")
 
 
 class FinishAfterProofsSkipBindTests(unittest.TestCase):
