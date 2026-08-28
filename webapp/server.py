@@ -144,8 +144,26 @@ def _proxy_url(raw: Optional[str]) -> str:
         return ""
 
 
+def _vendor_ready() -> bool:
+    from outlook_api_reg.proxy_provider import get_proxy_provider
+
+    prov = get_proxy_provider()
+    return prov.name() != "raw" and bool(prov.configured())
+
+
+def _vendor_plan(country: str, need: int) -> list[str]:
+    from outlook_api_reg.proxy_provider import vacant_session_template
+    from outlook_api_reg.proxy_utils import expand_proxy_unique
+
+    tmpl = vacant_session_template(country=country)
+    if not tmpl or need < 1:
+        return []
+    return list(expand_proxy_unique(tmpl, count=need))
+
+
 def _build_register_proxy_plan(p: dict[str, Any], count: int) -> tuple[list[str], dict[str, Any]]:
-    """注册任务：代理池（SQLite）优先，备用代理仅来自 Web 表单。"""
+    """注册任务：代理池（SQLite）优先，然后表单，最后才厂商空位注入。"""
+    country = (p.get("country") or "US").strip() or "US"
     if p.get("use_proxy_pool"):
         plan, meta = proxy_pool.plan_for_batch(count)
         if len(plan) < count:
@@ -156,15 +174,25 @@ def _build_register_proxy_plan(p: dict[str, Any], count: int) -> tuple[list[str]
                 extra = expand_proxy_unique(fallback, count - len(plan))
                 plan = plan + list(extra)
                 meta["fallback_used"] = True
+            else:
+                extra = _vendor_plan(country, count - len(plan))
+                if extra:
+                    plan = plan + extra
+                    meta["provider_fallback"] = True
         if not plan:
-            raise ValueError("代理池无可用条目，请先在「代理池」页添加代理，或在注册页填写备用代理（会自动写入数据库）。")
+            raise ValueError(
+                "代理池无可用条目。请在「代理池」页添加、注册页填写备用代理，或在注册资源区配置 Bright / DataImpulse。"
+            )
         return plan, meta
     proxy = (p.get("proxy") or "").strip()
-    if not proxy:
-        raise ValueError("请填写代理或启用「使用代理池」。")
-    from outlook_api_reg.batch import _plan_proxies
+    if proxy:
+        from outlook_api_reg.batch import _plan_proxies
 
-    return [x or "" for x in _plan_proxies(proxy, count)], {"source": "manual"}
+        return [x or "" for x in _plan_proxies(proxy, count)], {"source": "manual"}
+    extra = _vendor_plan(country, count)
+    if extra:
+        return extra, {"source": "proxy_provider"}
+    raise ValueError("请填写代理、启用代理池，或在注册资源区配置 Bright / DataImpulse 凭证。")
 
 
 def _after_register_proxy(
@@ -1171,6 +1199,7 @@ def get_config() -> JSONResponse:
             "proxy_pool": proxy_pool.pool_stats(),
             "proxy_pool_file": str(proxy_pool.pool_file()),
             "proxy_pool_backend": proxy_pool.storage_backend(),
+            "proxy_provider": _proxy_provider_status(),
             "database": app_db.db_status(),
         }
     )
@@ -1180,13 +1209,33 @@ def get_config() -> JSONResponse:
 # 应用设置（DB 为主：captcha.run / EzCaptcha / CapSolver key 存 app_meta）
 # ---------------------------------------------------------------------------
 
-_SETTINGS_KEYS = ("CAPTCHA_RUN_API_KEY", "EZCAPTCHA_API_KEY", "CAPSOLVER_API_KEY")
+_SETTINGS_KEYS = (
+    "CAPTCHA_RUN_API_KEY",
+    "EZCAPTCHA_API_KEY",
+    "CAPSOLVER_API_KEY",
+    "PROXY_PROVIDER",
+    "BRIGHT_CUSTOMER_ID",
+    "BRIGHT_ZONE",
+    "BRIGHT_ZONE_PASSWORD",
+    "DATAIMPULSE_LOGIN",
+    "DATAIMPULSE_PASSWORD",
+)
 
 
 class SettingsRequest(BaseModel):
     captcha_run_api_key: Optional[str] = None
     ezcaptcha_api_key: Optional[str] = None
     capsolver_api_key: Optional[str] = None
+    proxy_provider: Optional[str] = None
+    bright_customer_id: Optional[str] = None
+    bright_zone: Optional[str] = None
+    bright_zone_password: Optional[str] = None
+    dataimpulse_login: Optional[str] = None
+    dataimpulse_password: Optional[str] = None
+
+
+class ProxyProviderSeedRequest(BaseModel):
+    country: Optional[str] = None
 
 
 def _setting_status(key: str) -> dict[str, Any]:
@@ -1206,6 +1255,12 @@ def save_settings(req: SettingsRequest) -> JSONResponse:
         "CAPTCHA_RUN_API_KEY": req.captcha_run_api_key,
         "EZCAPTCHA_API_KEY": req.ezcaptcha_api_key,
         "CAPSOLVER_API_KEY": req.capsolver_api_key,
+        "PROXY_PROVIDER": req.proxy_provider,
+        "BRIGHT_CUSTOMER_ID": req.bright_customer_id,
+        "BRIGHT_ZONE": req.bright_zone,
+        "BRIGHT_ZONE_PASSWORD": req.bright_zone_password,
+        "DATAIMPULSE_LOGIN": req.dataimpulse_login,
+        "DATAIMPULSE_PASSWORD": req.dataimpulse_password,
     }
     changed = []
     for key, value in mapping.items():
@@ -1219,6 +1274,59 @@ def save_settings(req: SettingsRequest) -> JSONResponse:
             os.environ.pop(key, None)
         changed.append(key.lower())
     return JSONResponse({"ok": True, "changed": changed, "settings": {k.lower(): _setting_status(k) for k in _SETTINGS_KEYS}})
+
+
+def _proxy_provider_status() -> dict[str, Any]:
+    from outlook_api_reg.proxy_provider import web_status
+
+    status = dict(web_status())
+    status["settings"] = {
+        key.lower(): _setting_status(key)
+        for key in (
+            "PROXY_PROVIDER",
+            "BRIGHT_CUSTOMER_ID",
+            "BRIGHT_ZONE",
+            "BRIGHT_ZONE_PASSWORD",
+            "DATAIMPULSE_LOGIN",
+            "DATAIMPULSE_PASSWORD",
+        )
+    }
+    return status
+
+
+@app.get("/api/proxy-provider")
+def get_proxy_provider_status() -> JSONResponse:
+    return JSONResponse(_proxy_provider_status())
+
+
+@app.post("/api/proxy-provider/seed")
+def seed_proxy_provider(req: ProxyProviderSeedRequest) -> JSONResponse:
+    from outlook_api_reg.proxy_provider import get_proxy_provider
+
+    country = (req.country or "US").strip().upper() or "US"
+    provider = get_proxy_provider()
+    if provider.name() == "raw" or not provider.configured():
+        raise HTTPException(
+            status_code=400,
+            detail=provider.missing_config_note() or "未配置代理商凭证。",
+        )
+    try:
+        template = provider.build_template(country, sticky=True)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    result = proxy_pool.ensure_templates(
+        [template],
+        provider=provider.name(),
+        country=country,
+    )
+    return JSONResponse({
+        "ok": True,
+        "provider": provider.name(),
+        "country": country,
+        "template_masked": proxy_pool.mask_template(template),
+        **result,
+        "stats": proxy_pool.pool_stats(),
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -1246,15 +1354,19 @@ def start_register(req: RegisterRequest) -> JSONResponse:
         proxy = (req.proxy or "").strip()
         if proxy:
             proxy_pool.ensure_templates([proxy], provider="web")
+        vendor_ready = _vendor_ready()
         if req.use_proxy_pool:
             stats = proxy_pool.pool_stats()
-            if stats.get("enabled", 0) < 1 and not proxy:
+            if stats.get("enabled", 0) < 1 and not proxy and not vendor_ready:
                 raise HTTPException(
                     status_code=400,
-                    detail="代理池为空。请在「代理池」页添加，或在注册页填写代理（会自动写入数据库）。",
+                    detail="代理池为空。请在「代理池」页添加、注册页填写代理，或在注册资源区配置 Bright / DataImpulse。",
                 )
-        elif not proxy:
-            raise HTTPException(status_code=400, detail="请填写代理或启用「使用代理池」。")
+        elif not proxy and not vendor_ready:
+            raise HTTPException(
+                status_code=400,
+                detail="请填写代理、启用「使用代理池」，或配置 Bright / DataImpulse 凭证。",
+            )
         if not captcha_key:
             raise HTTPException(status_code=400, detail="请填写 captcha.run Key（Web 页对应输入框，会存入数据库，下次免填）。")
     concurrency = max(1, min(int(req.concurrency or 1), req.count))

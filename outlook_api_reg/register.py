@@ -292,7 +292,13 @@ def register_one(
         attempt_proxies = [explicit_proxy] * retries
     else:
         pool = parse_proxy_pool(template_count=retries)
-        attempt_proxies = pool if pool else [None]
+        if pool:
+            attempt_proxies = pool
+        else:
+            from .proxy_provider import vacant_session_template
+
+            vendor = vacant_session_template(country=country)
+            attempt_proxies = expand_proxy_unique(vendor, count=retries) if vendor else [None]
 
     last_exc: Optional[Exception] = None
     last_err = ""

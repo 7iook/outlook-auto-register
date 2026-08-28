@@ -429,6 +429,24 @@
                     <label class="switch" style="margin-bottom:8px;"><input type="checkbox" id="useProxyPool" checked /> 使用代理池（SQLite，注册/重登按号分配）</label>
                     <input type="text" id="proxy" placeholder="备用代理 host:port:user:pass-US-{sid}（保存时自动写入数据库）" autocomplete="off" />
                   </label>
+                  <label class="field"><span>代理商</span>
+                    <select id="proxyProvider">
+                      <option value="">自动（凭证齐则选用）</option>
+                      <option value="bright">Bright Data</option>
+                      <option value="dataimpulse">DataImpulse</option>
+                      <option value="raw">仅手搓 / HTTP_PROXY</option>
+                    </select>
+                  </label>
+                  <label class="field"><span>Bright customer</span><input type="text" id="brightCustomer" placeholder="控制台 customer id" autocomplete="off" spellcheck="false" /></label>
+                  <label class="field"><span>Bright zone</span><input type="text" id="brightZone" placeholder="residential zone 名" autocomplete="off" spellcheck="false" /></label>
+                  <label class="field"><span>Bright zone 密码</span><input type="password" id="brightPassword" placeholder="留空则不改已保存值" autocomplete="off" spellcheck="false" /></label>
+                  <label class="field"><span>DataImpulse login</span><input type="text" id="diLogin" placeholder="Proxy Access login" autocomplete="off" spellcheck="false" /></label>
+                  <label class="field"><span>DataImpulse 密码</span><input type="password" id="diPassword" placeholder="留空则不改已保存值" autocomplete="off" spellcheck="false" /></label>
+                  <div class="field span-2">
+                    <button type="button" class="btn sm" id="proxyProviderSave">保存代理商凭证</button>
+                    <button type="button" class="btn sm" id="proxyProviderSeed">生成 sticky 模板写入代理池</button>
+                    <span class="hint" id="proxyProviderHint" style="margin-left:8px;"></span>
+                  </div>
                   <label class="field span-2"><span>captcha.run Key</span><input type="password" id="captchaKey" placeholder="captcha.run Bearer key" autocomplete="off" spellcheck="false" /></label>
                 </div>
               </div>
@@ -975,6 +993,59 @@ async function jpost(path, body){
   try { return JSON.parse(text); }
   catch(e){ return {ok:false, summary:`接口 ${r.status}：${(text||'').slice(0,80)}`}; }
 }
+function proxyProviderPayload(){
+  const body={};
+  if($('proxyProvider')) body.proxy_provider=$('proxyProvider').value;
+  const map=[['brightCustomer','bright_customer_id'],['brightZone','bright_zone'],['diLogin','dataimpulse_login']];
+  for(const [id,key] of map){
+    const v=$(id) && $(id).value.trim();
+    if(v) body[key]=v;
+  }
+  const bp=$('brightPassword') && $('brightPassword').value;
+  const dp=$('diPassword') && $('diPassword').value;
+  if(bp) body.bright_zone_password=bp;
+  if(dp) body.dataimpulse_password=dp;
+  return body;
+}
+async function saveProxyProvider(){
+  const j=await jpost('/api/settings', proxyProviderPayload());
+  if(!j.ok){ toast(j.detail||j.summary||'保存失败'); return false; }
+  if($('brightPassword')) $('brightPassword').value='';
+  if($('diPassword')) $('diPassword').value='';
+  await loadProxyProvider();
+  return true;
+}
+async function loadProxyProvider(){
+  try {
+    const j=await (await api('/api/proxy-provider')).json();
+    if($('proxyProvider')) $('proxyProvider').value=j.explicit_name||'';
+    const s=j.settings||{};
+    if($('brightCustomer') && !$('brightCustomer').value && s.bright_customer_id && s.bright_customer_id.set)
+      $('brightCustomer').placeholder='已保存 '+s.bright_customer_id.masked;
+    if($('brightZone') && !$('brightZone').value && s.bright_zone && s.bright_zone.set)
+      $('brightZone').placeholder='已保存 '+s.bright_zone.masked;
+    if($('diLogin') && !$('diLogin').value && s.dataimpulse_login && s.dataimpulse_login.set)
+      $('diLogin').placeholder='已保存 '+s.dataimpulse_login.masked;
+    if($('proxyProviderHint')){
+      $('proxyProviderHint').textContent = j.configured
+        ? `当前 ${j.name} 已配置，空位将生成 sticky 会话`
+        : (j.missing || '未配置代理商，需手搓代理或代理池');
+    }
+  } catch(e){
+    if($('proxyProviderHint')) $('proxyProviderHint').textContent='代理商状态加载失败';
+  }
+}
+if($('proxyProviderSave')) $('proxyProviderSave').onclick=async()=>{
+  if(await saveProxyProvider()) toast('代理商凭证已保存');
+};
+if($('proxyProviderSeed')) $('proxyProviderSeed').onclick=async()=>{
+  if(!(await saveProxyProvider())) return;
+  const country=($('country')&&$('country').value.trim())||'US';
+  const j=await jpost('/api/proxy-provider/seed',{country});
+  if(!j.ok){ toast(j.detail||j.summary||'写入代理池失败'); return; }
+  toast(`已写入 ${j.added||0} 条（已存在 ${j.existing||0}）${j.template_masked? ' · '+j.template_masked:''}`);
+  if(typeof loadProxyPool==='function') try{ loadProxyPool(); }catch(e){}
+};
 
 const TITLES = {
   overview:['概览','账号与批次总览'],
@@ -1042,7 +1113,8 @@ async function loadConfig(){
     $('captchaKey').value = savedKey || DEFAULT_CAPTCHA_KEY;
     $('count').value = '1';
     $('concurrency').value = '1';
-    $('cfgHint').textContent = '已预填 Key；注册默认走代理池，备用代理可留空（池内无条目时必填）';
+    $('cfgHint').textContent = '已预填 Key；注册默认走代理池。池空且无备用代理时，可用 Bright / DataImpulse 凭证空位注入。';
+    await loadProxyProvider();
     const fmtLabel={graph:'4 段式(Graph 读信)',dual:'6 段式(双令牌 SSO，两枚 refresh)',recovery:'6 段式(含恢复邮箱)'};
     $('exportFmt').innerHTML = (c.export_formats||['graph']).map(f=>`<option value="${f}">${fmtLabel[f]||f}</option>`).join('');
     $('exportFmt').value='graph';
@@ -1129,7 +1201,10 @@ async function startRegister(){
   const usePool = $('useProxyPool') && $('useProxyPool').checked;
   const proxy = $('proxy').value.trim();
   const captchaKey = $('captchaKey').value.trim();
-  if (!usePool && !proxy) { toast('请填写备用代理或启用代理池'); return; }
+  await saveProxyProvider();
+  const hint = ($('proxyProviderHint') && $('proxyProviderHint').textContent) || '';
+  const vendorReady = hint.indexOf('已配置') >= 0;
+  if (!usePool && !proxy && !vendorReady) { toast('请填写备用代理、启用代理池，或配置 Bright / DataImpulse'); return; }
   if (!captchaKey) { toast('请填写 captcha.run Key'); return; }
   localStorage.setItem('outlook_reg_proxy', proxy);
   localStorage.setItem('outlook_use_proxy_pool', usePool ? '1' : '0');
