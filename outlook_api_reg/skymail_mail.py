@@ -206,6 +206,15 @@ class SkymailBackend:
     def configured(self) -> bool:
         return skymail_configured()
 
+    def proofs_method(self) -> str:
+        return f"{_BACKEND}_recovery"
+
+    def web_flag(self) -> str:
+        return f"{_BACKEND}_configured"
+
+    def ready_detail(self) -> str:
+        return f"skymail 域名 {load_config().domain}"
+
     def missing_config_note(self) -> str:
         return (
             "skymail mailbox backend is not configured: set the mailbox API base, "

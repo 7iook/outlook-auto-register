@@ -483,7 +483,7 @@ def satisfy_proofs_with_external(
         return None
 
     name = backend.name()
-    proofs_method = "external_recovery" if name == "imap" else f"{name}_recovery"
+    proofs_method = backend.proofs_method()
     try:
         max_try = int(os.environ.get("OUTLOOK_CF_PROOF_MAX_ACCOUNTS", str(max_accounts)))
     except ValueError:

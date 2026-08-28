@@ -102,6 +102,25 @@ class RecoveryBackendSSOTTests(unittest.TestCase):
             from outlook_api_reg.recovery_backend import recovery_backend
             self.assertEqual(recovery_backend(), "skymail")
 
+    def test_explicit_unknown_not_remapped_by_matching_email_provider(self):
+        with patch.dict(os.environ, _clean_env(
+            OUTLOOK_RECOVERY_BACKEND="bogus", EMAIL_PROVIDER="bogus",
+        ), clear=False):
+            from outlook_api_reg.recovery_backend import get_recovery_backend, recovery_backend
+            self.assertEqual(recovery_backend(), "bogus")
+            backend = get_recovery_backend()
+            self.assertEqual(backend.name(), "bogus")
+            self.assertFalse(backend.configured())
+            self.assertNotEqual(backend.name(), "imap")
+
+    def test_factory_unknown_is_not_imap(self):
+        with patch.dict(os.environ, _clean_env(OUTLOOK_RECOVERY_BACKEND="notabackend"), clear=False):
+            from outlook_api_reg.recovery_backend import get_recovery_backend
+            backend = get_recovery_backend()
+            self.assertEqual(backend.name(), "notabackend")
+            self.assertFalse(backend.configured())
+            self.assertIsNone(backend.allocate_mailbox())
+
 
 class SkymailBackendTests(unittest.TestCase):
     def test_skymail_configured_requires_all_env(self):
@@ -180,6 +199,27 @@ class FactoryTests(unittest.TestCase):
         from outlook_api_reg.recovery_backend import backend_configured
         with patch.dict(os.environ, _mbox_env(OUTLOOK_EXTERNAL_RECOVERY="0"), clear=False):
             self.assertFalse(backend_configured())
+
+    def test_proofs_method_comes_from_backend(self):
+        from outlook_api_reg.recovery_backend import get_recovery_backend
+        with patch.dict(os.environ, _clean_env(OUTLOOK_RECOVERY_BACKEND="imap"), clear=False):
+            self.assertEqual(get_recovery_backend().proofs_method(), "external_recovery")
+        with patch.dict(os.environ, _mbox_env(), clear=False):
+            self.assertEqual(get_recovery_backend().proofs_method(), "skymail_recovery")
+        with patch.dict(os.environ, _clean_env(OUTLOOK_RECOVERY_BACKEND="cf_domain"), clear=False):
+            self.assertEqual(get_recovery_backend().proofs_method(), "cf_domain_recovery")
+
+    def test_web_status_flags_follow_selected_backend(self):
+        from outlook_api_reg.recovery_backend import web_status_flags
+        with patch.dict(os.environ, _mbox_env(), clear=False):
+            flags = web_status_flags()
+            self.assertTrue(flags.get("skymail_configured"))
+            self.assertFalse(flags.get("cf_domain_configured"))
+            self.assertFalse(flags.get("recovery_pool_configured"))
+        with patch.dict(os.environ, _clean_env(OUTLOOK_RECOVERY_BACKEND="imap"), clear=False):
+            flags = web_status_flags()
+            self.assertFalse(flags.get("skymail_configured"))
+            self.assertFalse(flags.get("recovery_pool_configured"))
 
 
 if __name__ == "__main__":

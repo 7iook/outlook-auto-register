@@ -23,6 +23,7 @@ _SKYMAIL_ALIASES = {
     "skymail",
     "".join(("cloud", "_", "mail")),
     "".join(("cloud", "-", "mail")),
+    "".join(("cloud", "mail")),
 }
 
 
@@ -49,6 +50,15 @@ class RecoveryBackend(Protocol):
     def missing_config_note(self) -> str:  # 缺配置时给用户/日志的人话
         ...
 
+    def proofs_method(self) -> str:  # 写入账号的 proofs_method，勿在调用点按 name 分支
+        ...
+
+    def web_flag(self) -> str:  # /api/config 里该后端的已配置布尔键
+        ...
+
+    def ready_detail(self) -> str:  # 启动日志用的人话，勿在调用点按 name 拼
+        ...
+
     def allocate_mailbox(self) -> Optional[RecoveryMailbox]:  # 取/建一个恢复邮箱
         ...
 
@@ -71,7 +81,7 @@ class RecoveryBackend(Protocol):
 # SSOT：后端选择（唯一权威）
 # ---------------------------------------------------------------------------
 
-def _normalize(name: Optional[str]) -> str:
+def _normalize(name: Optional[str], *, from_provider: bool = False) -> str:
     raw = (name or "").strip().lower()
     if not raw:
         return "imap"
@@ -79,10 +89,9 @@ def _normalize(name: Optional[str]) -> str:
         return "cf_domain"
     if raw in _SKYMAIL_ALIASES:
         return "skymail"
-    # 平台注入的 EMAIL_PROVIDER 私有 token 是 skymail 的配置化别名：
-    # 不把该字面量写死进代码，改为与实时 os.environ 比较。
-    provider = (os.environ.get("EMAIL_PROVIDER") or "").strip().lower()
-    if provider and raw == provider and provider not in _CF_ALIASES and provider != "imap":
+    # 仅当值来自 EMAIL_PROVIDER 回退路径时，把未知非 imap/cf token 视为 skymail。
+    # 显式 OUTLOOK_RECOVERY_BACKEND 不受 EMAIL_PROVIDER 污染。
+    if from_provider and raw != "imap":
         return "skymail"
     return raw
 
@@ -96,10 +105,10 @@ def recovery_backend() -> str:
     """
     raw = os.environ.get("OUTLOOK_RECOVERY_BACKEND")
     if raw is not None and raw.strip():
-        return _normalize(raw)
+        return _normalize(raw, from_provider=False)
     provider = os.environ.get("EMAIL_PROVIDER")
     if provider is not None and provider.strip():
-        return _normalize(provider)
+        return _normalize(provider, from_provider=True)
     return "imap"
 
 
@@ -116,6 +125,15 @@ class ImapBackend:
     def configured(self) -> bool:
         from . import external_recovery_pool as ext_pool
         return bool(ext_pool.pool_path() and ext_pool.imap_host())
+
+    def proofs_method(self) -> str:
+        return "external_recovery"
+
+    def web_flag(self) -> str:
+        return "recovery_pool_configured"
+
+    def ready_detail(self) -> str:
+        return "imap"
 
     def missing_config_note(self) -> str:
         return (
@@ -169,6 +187,16 @@ class CfDomainBackend:
         from . import cf_domain_mail
         return cf_domain_mail.cf_configured()
 
+    def proofs_method(self) -> str:
+        return "cf_domain_recovery"
+
+    def web_flag(self) -> str:
+        return "cf_domain_configured"
+
+    def ready_detail(self) -> str:
+        from . import cf_domain_mail
+        return f"CF 域名 {cf_domain_mail.load_config().domain}"
+
     def missing_config_note(self) -> str:
         return (
             "CF 域名恢复邮箱后端未配置：需 OUTLOOK_CF_WORKER_API_URL + "
@@ -219,6 +247,51 @@ class CfDomainBackend:
 # 工厂 + 启用判定
 # ---------------------------------------------------------------------------
 
+class UnknownBackend:
+    """显式写出但不在注册表里的后端名：不静默降级成 IMAP。"""
+
+    def __init__(self, name: str) -> None:
+        self._name = name or "unknown"
+
+    def name(self) -> str:
+        return self._name
+
+    def configured(self) -> bool:
+        return False
+
+    def proofs_method(self) -> str:
+        return f"{self._name}_recovery"
+
+    def web_flag(self) -> str:
+        return "recovery_configured"
+
+    def ready_detail(self) -> str:
+        return self._name
+
+    def missing_config_note(self) -> str:
+        known = " / ".join(sorted(_registered_backends()))
+        return (
+            f"未知恢复邮箱后端 {self._name!r}：OUTLOOK_RECOVERY_BACKEND 须为 {known}。"
+        )
+
+    def allocate_mailbox(self) -> Optional[RecoveryMailbox]:
+        return None
+
+    def snapshot_ids(self, mailbox: RecoveryMailbox) -> set[str]:
+        return set()
+
+    def read_security_code(
+        self,
+        mailbox: RecoveryMailbox,
+        *,
+        since_ts: float = 0.0,
+        before_ids: Optional[set[str]] = None,
+        timeout: int = 150,
+        poll_interval: float = 4.0,
+    ) -> str:
+        return ""
+
+
 def _registered_backends() -> dict[str, type]:
     """后端名 → 实现类。第四个后端只在此表加一行，调用点不用再写 if。"""
     from .skymail_mail import SkymailBackend
@@ -233,8 +306,20 @@ def _registered_backends() -> dict[str, type]:
 def get_recovery_backend(name: Optional[str] = None) -> RecoveryBackend:
     """按后端名（默认 :func:`recovery_backend`）返回后端实例。"""
     backend_name = _normalize(name) if name else recovery_backend()
-    ctor = _registered_backends().get(backend_name, ImapBackend)
+    ctor = _registered_backends().get(backend_name)
+    if ctor is None:
+        return UnknownBackend(backend_name)
     return ctor()
+
+
+def web_status_flags() -> dict[str, bool]:
+    """各已注册后端在 /api/config 上的已配置布尔位，由后端自己声明键名。"""
+    selected = get_recovery_backend()
+    active = backend_configured()
+    flags: dict[str, bool] = {}
+    for key, ctor in _registered_backends().items():
+        flags[ctor().web_flag()] = bool(active and selected.name() == key)
+    return flags
 
 
 def backend_configured() -> bool:

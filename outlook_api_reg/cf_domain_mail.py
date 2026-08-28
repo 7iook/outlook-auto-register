@@ -85,7 +85,8 @@ def recovery_backend() -> str:
 
 
 def cf_domain_backend_active() -> bool:
-    return recovery_backend() == "cf_domain"
+    from .recovery_backend import backend_configured, get_recovery_backend
+    return backend_configured() and get_recovery_backend().web_flag() == "cf_domain_configured"
 
 
 @dataclass

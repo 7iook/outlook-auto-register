@@ -141,7 +141,8 @@ def bind_recovery_in_browser(page, log: Callable[..., None]) -> dict:
     """在当前页走 Add → 收码 → Verify。成功后页面应已离开 proofs。"""
     rec = plan_recovery()
     if not rec:
-        return {"ok": False, "note": "恢复邮箱未配置（CF 或 IMAP 池）"}
+        from outlook_api_reg.recovery_backend import missing_config_note
+        return {"ok": False, "note": missing_config_note()}
 
     out = {
         "ok": False,

@@ -51,8 +51,6 @@ from outlook_api_reg.models import RegisterResult
 from outlook_api_reg import mail_reader
 from outlook_api_reg import graph_mail, enable_imap, post_register
 from outlook_api_reg import constants as reg_constants
-from outlook_api_reg import cf_domain_mail
-from outlook_api_reg import skymail_mail
 from outlook_api_reg import proxy_pool
 from outlook_api_reg import external_recovery_pool as ext_recovery_pool
 from outlook_api_reg import recovery_backend as recovery_backend_mod
@@ -1110,23 +1108,14 @@ def _startup_log() -> None:
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("SQLite 初始化失败: %s", exc)
-    backend_name = recovery_backend_mod.recovery_backend()
+    backend = recovery_backend_mod.get_recovery_backend()
     if recovery_backend_mod.backend_configured():
-        if backend_name == "cf_domain":
-            logging.getLogger(__name__).info(
-                "proofs 收码后端: CF 域名 %s", cf_domain_mail.load_config().domain
-            )
-        elif backend_name == "skymail":
-            logging.getLogger(__name__).info(
-                "proofs 收码后端: skymail 域名 %s", skymail_mail.load_config().domain
-            )
-        else:
-            logging.getLogger(__name__).info("proofs 收码后端: %s", backend_name)
+        logging.getLogger(__name__).info("proofs 收码后端: %s", backend.ready_detail())
     else:
         logging.getLogger(__name__).warning(
             "恢复邮箱未配置（后端=%s）：%s",
-            backend_name,
-            recovery_backend_mod.missing_config_note(),
+            backend.name(),
+            backend.missing_config_note(),
         )
 
 
@@ -1142,9 +1131,7 @@ def get_config() -> JSONResponse:
     captcha_key = (os.environ.get("CAPTCHA_RUN_API_KEY") or app_db.get_setting("CAPTCHA_RUN_API_KEY") or "").strip()
     recovery_backend = recovery_backend_mod.recovery_backend()
     recovery_configured = recovery_backend_mod.backend_configured()
-    cf_active = recovery_backend == "cf_domain" and recovery_configured
-    skymail_active = recovery_backend == "skymail" and recovery_configured
-    recovery_pool_configured = recovery_backend == "imap" and recovery_configured
+    recovery_flags = recovery_backend_mod.web_status_flags()
     env_mode = DEFAULT_TOKEN_MODE
     if env_mode in ("login_exe", "recovery"):
         default_product = "graph_recovery"
@@ -1176,9 +1163,9 @@ def get_config() -> JSONResponse:
             "keepalive_ready": KEEPALIVE_READY,
             "rescue_ready": RESCUE_READY,
             "export_formats": EXPORT_FORMATS,
-            "recovery_pool_configured": recovery_pool_configured,
-            "cf_domain_configured": cf_active,
-            "skymail_configured": skymail_active,
+            "recovery_pool_configured": recovery_flags.get("recovery_pool_configured", False),
+            "cf_domain_configured": recovery_flags.get("cf_domain_configured", False),
+            "skymail_configured": recovery_flags.get("skymail_configured", False),
             "recovery_backend": recovery_backend,
             "recovery_configured": recovery_configured,
             "proxy_pool": proxy_pool.pool_stats(),
